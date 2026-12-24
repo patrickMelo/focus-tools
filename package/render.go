@@ -100,7 +100,7 @@ func newDocument(result Result, find string, marksSources, isTerminal bool) docu
 			lines = written.writeText(block)
 		}
 
-		written.count += len(lines)
+		written.count += realLines(lines)
 
 		if len(lines) == 0 {
 			lines = []unit{{text: nothing(block, find)}}
@@ -600,5 +600,27 @@ func (written document) measure(shown page) string {
 		return fmt.Sprintf("start and end of %s", countOf(written.count, written.noun))
 	}
 
-	return fmt.Sprintf("%ss %d–%d of %d", written.noun, shown.first, shown.last, len(written.units))
+	first, last, total := realLines(written.units[:shown.first]), realLines(written.units[:shown.last]), realLines(written.units)
+
+	// A block on its own is shown with its own line numbers.
+	if len(written.headers) == 1 && !written.isFiltered {
+		before := written.units[0].line - 1
+		first, last, total = first+before, last+before, total+before
+	}
+
+	return fmt.Sprintf("%ss %d–%d of %d", written.noun, first, last, total)
+}
+
+// realLines counts a line that was split once, for people. An offset counts
+// its pieces, so that all of them can be reached.
+func realLines(units []unit) int {
+	count := 0
+
+	for index, next := range units {
+		if index == 0 || next.line != units[index-1].line || next.block != units[index-1].block {
+			count++
+		}
+	}
+
+	return count
 }

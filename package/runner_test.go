@@ -805,6 +805,36 @@ func TestCutDisplayKeepsWhatWasShown(t *testing.T) {
 	}
 }
 
+func TestMeasureCountsRealLines(t *testing.T) {
+	long := strings.Repeat("word ", 250) // is split in three
+	code := func(firstLine int, text string) Block {
+		return Block{Kind: CodeBlock, FirstLine: firstLine, Text: text}
+	}
+	table := Block{Kind: TableBlock, Columns: []string{"name"}, Rows: slices.Repeat([][]string{{strings.Repeat("x", 100)}, {"y"}}, 500)}
+
+	for name, test := range map[string]struct {
+		blocks                      []Block
+		arguments, measure, offsets string
+	}{
+		"after a split line": {[]Block{code(1, long+"\n"+numbered(1000))}, `{"offset":1000}`, "lines 998–1001 of 1001", "1000-1003 of 1003"},
+		"inside one":         {[]Block{code(1, long+"\nend")}, `{"offset":2}`, "lines 1–2 of 2", "2-4 of 4"},
+		"a part of a file":   {[]Block{code(51, long+"\n"+numbered(1000))}, `{"offset":1000}`, "lines 1048–1051 of 1051", "1000-1003 of 1003"},
+		"without numbers":    {[]Block{code(0, long+"\n"+numbered(1000))}, `{"offset":1000}`, "lines 998–1001 of 1001", "1000-1003 of 1003"},
+		"several blocks":     {[]Block{code(7, long), code(1, numbered(1000))}, `{"offset":1000}`, "lines 998–1001 of 1001", "1000-1003 of 1003"},
+		"all of it":          {[]Block{code(1, long+"\nend")}, `{}`, "2 lines", ""},
+		"start and end":      {[]Block{{Kind: OutputBlock, Text: long + "\n" + numbered(1000)}}, `{}`, "start and end of 1001 lines", "are not shown"},
+		"rows":               {[]Block{table}, `{"offset":999}`, "rows 999–1000 of 1000", "999-1000 of 1000"},
+		"matching rows":      {[]Block{table}, `{"offset":499,"find":"x"}`, "rows 499–500 of 500", "499-500 of 500"},
+	} {
+		result := Result{Blocks: test.blocks}
+		output := call(newRunner(lists(&result, nil)), Caller{Conversation: NewConversation(false)}, "list", test.arguments)
+
+		if output.Measure != test.measure || !strings.Contains(output.Text, test.offsets) {
+			t.Errorf("%s: %q, expected %q; %q is not in:\n%.300s", name, output.Measure, test.measure, test.offsets, output.Text)
+		}
+	}
+}
+
 func TestSplitLinesAreNotedOnce(t *testing.T) {
 	block := Block{Kind: TextBlock, FirstLine: 1, Text: strings.Repeat("word ", 1000)}
 	long := New(Definition[noArguments]{Name: "long", Description: "Test", Effect: Reads, Run: func(context.Context, noArguments) (Result, error) {
