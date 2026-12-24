@@ -35,7 +35,7 @@ type Result struct {
 
 	Measure string // for people, such as "exit 1"; the runner fills in how much was shown
 	Short   string // the result in one line, such as "Created issue 12", for when an agent makes room
-	Data    any    // the result for programs, such as a terminal's -json; optional, and not sent over MCP
+	Data    any    // the result for programs, such as a terminal's -json; optional, not sent over MCP, and only sure to come with the first page
 
 	hasProblem bool // Text starts with an error, which says how it ended
 }

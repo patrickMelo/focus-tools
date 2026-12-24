@@ -88,6 +88,29 @@ func (conversation *Conversation) NewTurn() {
 	conversation.lastCall, conversation.inARow = fingerprint{}, 0
 }
 
+// Changed notes that something outside the runner may have changed what
+// commands show, such as a tool an agent runs in another way. The model may
+// then make the same calls again, and gets new results. What it saw stays
+// noted, as Seen tells the version.
+func (conversation *Conversation) Changed() {
+	if conversation == nil {
+		return
+	}
+
+	conversation.NewTurn()
+
+	conversation.mutex.Lock()
+	defer conversation.mutex.Unlock()
+
+	conversation.dropRepeatable()
+}
+
+// dropRepeatable drops the saved results of calls that can be made again. The
+// others are for read_rest, which shows what was.
+func (conversation *Conversation) dropRepeatable() {
+	conversation.saved = slices.DeleteFunc(conversation.saved, func(kept savedResult) bool { return kept.id == "" })
+}
+
 // Forget is for results the model no longer has, by the Key of their calls,
 // or for all of them without any: it may ask for them again, and has not seen
 // what they showed.
@@ -167,7 +190,7 @@ func (conversation *Conversation) record(call Call, outcome Outcome) {
 	// it may have stopped halfway.
 	if isChange {
 		clear(conversation.looks)
-		conversation.saved = slices.DeleteFunc(conversation.saved, func(kept savedResult) bool { return kept.id == "" })
+		conversation.dropRepeatable()
 	}
 
 	// Nobody asks this one about repeats, and it lasts as long as a server.
@@ -217,7 +240,11 @@ func (conversation *Conversation) save(call Call, id string, result Result) {
 	conversation.mutex.Lock()
 	defer conversation.mutex.Unlock()
 
-	added := savedResult{id: id, result: result, size: result.size(), savedAt: time.Now()}
+	result.Data = nil // its size is not known, and the first page had it
+
+	const perText = 16 // Go keeps a pointer and a length for each
+
+	added := savedResult{id: id, result: result, size: sizeOf(result.Text, result.Blocks, perText), savedAt: time.Now()}
 
 	if id == "" {
 		added.content = call.content
@@ -238,14 +265,12 @@ func (conversation *Conversation) save(call Call, id string, result Result) {
 	}
 }
 
-// size is about how many bytes of memory the content takes. What Data holds
-// cannot be told.
-func (result Result) size() int {
-	const perText = 16 // Go keeps a pointer and a length for each
+// sizeOf is about how many bytes the content takes, with perText more for each
+// value in a table.
+func sizeOf(text string, blocks []Block, perText int) int {
+	size := len(text)
 
-	size := len(result.Text)
-
-	for _, block := range result.Blocks {
+	for _, block := range blocks {
 		size += len(block.Text) + len(block.Before) + len(block.After) + len(block.Data)
 
 		for _, row := range block.Rows {
@@ -279,6 +304,16 @@ func (conversation *Conversation) savedResult(id, content string) (Result, bool)
 	}
 
 	return Result{}, false
+}
+
+// savedPart returns what an earlier part of the same result came from, so that
+// they fit together. A call for the start gets a new result.
+func (conversation *Conversation) savedPart(call Call) (Result, bool) {
+	if call.paging.Offset <= 1 {
+		return Result{}, false
+	}
+
+	return conversation.savedResult("", call.content)
 }
 
 // Saw notes that the model was shown a thing, such as a file, as it was at a

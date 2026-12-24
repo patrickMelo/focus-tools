@@ -27,6 +27,10 @@ const (
 
 // Folders limits a command to some folders and what is in them.
 type Folders struct {
+	// NoLinks refuses every path through a link, also one that stays inside,
+	// so that a path is always what it says. Set it before the first use.
+	NoLinks bool
+
 	folders []folder
 	denied  []string
 }
@@ -110,8 +114,8 @@ func (folders *Folders) Close() error {
 }
 
 // Find returns the place a path leads to, which may not exist yet. Links are
-// followed, and must not lead out of the folders or to what is denied. A path
-// of 4096 bytes or more is refused.
+// followed, unless NoLinks is set, and must not lead out of the folders or to
+// what is denied. A path of 4096 bytes or more is refused.
 func (folders *Folders) Find(given string) (Place, error) {
 	return folders.find(given, false)
 }
@@ -171,6 +175,7 @@ func (folders *Folders) find(given string, isEntry bool) (Place, error) {
 	}
 
 	visited, err := follow(followed)
+	hasLink := err == nil && visited[len(visited)-1] != followed
 
 	if err != nil {
 		return Place{}, &Problem{What: fmt.Sprintf("%s cannot be followed: %v", shorten(given), err), Next: "Use another path"}
@@ -203,6 +208,10 @@ func (folders *Folders) find(given string, isEntry bool) (Place, error) {
 		if folders.isDenied(step) {
 			return Place{}, &Problem{What: given + " is closed to these tools", Next: "Do without it, or tell the user"}
 		}
+	}
+
+	if hasLink && folders.NoLinks {
+		return Place{}, &Problem{What: given + " goes through a link, which these tools do not follow", Next: "Use " + place.Path}
 	}
 
 	return place, nil
@@ -454,9 +463,10 @@ func replaceFile(place Place, data []byte, permissions fs.FileMode) error {
 }
 
 // Walk visits a path and everything in it, except what is denied and links
-// that lead to it. Other links are visited but not followed. It returns what
-// was not looked at, for the result's NotCovered. An empty path is the first
-// folder. visit may return fs.SkipDir and fs.SkipAll.
+// that lead to it. Other links are visited but not followed, or left out when
+// NoLinks is set. It returns what was not looked at, for the result's
+// NotCovered. An empty path is the first folder. visit may return fs.SkipDir
+// and fs.SkipAll.
 func (folders *Folders) Walk(ctx context.Context, given string, visit func(place Place, entry fs.DirEntry) error) ([]Omission, error) {
 	start, err := folders.Find(cmp.Or(given, "."))
 
@@ -493,6 +503,11 @@ func (folders *Folders) Walk(ctx context.Context, given string, visit func(place
 		}
 
 		if entry.Type()&fs.ModeSymlink != 0 {
+			if folders.NoLinks {
+				links = append(links, place.Path)
+				return nil
+			}
+
 			info, err := place.Root.Stat(place.Name)
 
 			// Root would open it, as it only refuses what is outside.

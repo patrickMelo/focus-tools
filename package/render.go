@@ -101,7 +101,9 @@ func newDocument(result Result, find string, marksSources, isTerminal bool) docu
 			lines = []unit{{text: nothing(block, find)}}
 		}
 
-		for _, line := range lines {
+		for position := range lines {
+			line := &lines[position]
+
 			// What a terminal does not show could hide the start of a note.
 			if isTerminal {
 				line.text = printable(line.text)
@@ -109,9 +111,9 @@ func newDocument(result Result, find string, marksSources, isTerminal bool) docu
 
 			line.text = withoutNotes(line.text)
 			line.block = index
-			written.units = append(written.units, line)
 		}
 
+		written.units = append(written.units, lines...)
 		written.headers = append(written.headers, withoutNotes(header))
 		written.keepsEnds = written.keepsEnds || block.Kind == OutputBlock
 	}
@@ -186,10 +188,11 @@ func (written *document) writeText(block Block) []unit {
 		text = withoutTerminalCodes(text)
 	}
 
-	var lines []unit
+	split := splitLines(text)
+	lines := make([]unit, 0, len(split)) // growing it would copy it many times
 	isSplit := false
 
-	for index, line := range splitLines(text) {
+	for index, line := range split {
 		// A program that shows its progress writes over the same line.
 		if block.Kind == OutputBlock {
 			line = strings.TrimRight(line, "\r")
@@ -210,8 +213,10 @@ func (written *document) writeText(block Block) []unit {
 		}
 	}
 
-	if isSplit && block.FirstLine > 0 {
-		written.notes = append(written.notes, "some lines are very long and were split, marked with a +, so offset counts what is shown, not the lines of the file")
+	const splitNote = "some lines are very long and were split, marked with a +, so offset counts what is shown, not the lines of the file"
+
+	if isSplit && block.FirstLine > 0 && !slices.Contains(written.notes, splitNote) {
+		written.notes = append(written.notes, splitNote)
 	}
 
 	return lines
@@ -403,7 +408,7 @@ func cutNote(missingBytes int) string {
 
 // characterStart moves an index back to where a character starts.
 func characterStart(text string, index int) int {
-	for back := 0; back < utf8.UTFMax && index-back > 0 && index < len(text); back++ {
+	for back := 0; back < utf8.UTFMax && index-back >= 0 && index < len(text); back++ {
 		if utf8.RuneStart(text[index-back]) {
 			return index - back
 		}

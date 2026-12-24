@@ -390,9 +390,9 @@ func (call Call) Run(ctx context.Context) (Result, error) { return call.run(ctx)
 
 // Description tells people what a call will do.
 type Description struct {
-	Summary string  // on one line, such as the path or the command
-	Measure string  // how much, such as "+3 −1"
-	Preview []Block // the rest, such as the change to a file
+	Summary string  `json:"summary"`           // on one line, such as the path or the command
+	Measure string  `json:"measure,omitempty"` // how much, such as "+3 −1"
+	Preview []Block `json:"preview,omitempty"` // the rest, such as the change to a file
 }
 
 // Subject is one thing a call acts on.

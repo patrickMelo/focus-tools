@@ -160,6 +160,11 @@ func TestCallsInEachVersion(t *testing.T) {
 				t.Errorf("%+v", result)
 			}
 
+			// What is too large for people is cut, not left out.
+			if result := client.Call("list", `{"count":12000}`); !result.Display.IsCut || len(result.Display.Blocks[0].Rows) < 1000 {
+				t.Errorf("%d blocks for people", len(result.Display.Blocks))
+			}
+
 			result := client.Call("shell", `{"command":"go test"}`)
 
 			if !result.IsError || result.Display.Measure != "exit 1" || !strings.Contains(result.Text, `call read_rest with id "r`) || !strings.Contains(result.Text, "it failed") {
@@ -471,6 +476,10 @@ func TestCallsAtOnceHaveALimit(t *testing.T) {
 		}
 
 		client.input.Close()
+
+		// The server may still answer the calls it stops.
+		for client.lines.Scan() {
+		}
 
 		if err := <-client.ended; err != nil {
 			t.Error(err)

@@ -501,6 +501,43 @@ func TestWalk(t *testing.T) {
 	expectError(t, err, "Did you mean source?")
 }
 
+func TestNoLinks(t *testing.T) {
+	top, folders := tree(t)
+	folders.NoLinks = true
+
+	expectPlaces(t, folders.Find, []placeTest{
+		{"main.go", "main.go", ""},
+		{"source/new.go", "source/new.go", ""},
+		{top + "/second/notes.txt", top + "/second/notes.txt", ""},
+		{"to_main", "", "goes through a link, which these tools do not follow. Use main.go."},
+		{"source/up/main.go", "", "Use main.go."},
+		{"source/gone", "", "goes through a link"},
+		{"to_second/notes.txt", "", "Use " + top + "/second/notes.txt."},
+		{top + "/outside/way_in/main.go", "", "goes through a link"},
+		{"out_file", "", "is outside"},
+		{"to_git/config", "", "is closed"},
+	})
+
+	// The link itself can still be moved or deleted.
+	expectPlaces(t, folders.FindEntry, []placeTest{{"to_main", "to_main", ""}, {"source/up/main.go", "", "goes through a link"}})
+
+	_, err := folders.Write("to_main", []byte("x"))
+	expectError(t, err, "goes through a link")
+
+	omissions, err := folders.Walk(context.Background(), "", func(place Place, entry fs.DirEntry) error {
+		if entry.Type()&fs.ModeSymlink != 0 {
+			t.Errorf("%s was visited", place.Path)
+		}
+
+		return nil
+	})
+	expectError(t, err)
+
+	if last := omissions[len(omissions)-1].What; !strings.Contains(last, "behind a link") {
+		t.Errorf("the links are not named: %+v", omissions)
+	}
+}
+
 // ----------------------------------------------------------------- Replace
 
 func TestReplace(t *testing.T) {
@@ -530,6 +567,10 @@ func TestReplace(t *testing.T) {
 		{"other line endings", "one\r\ntwo\r\nthree\r\n", "one\ntwo", "1\n2\n3", "1\r\n2\r\n3\r\nthree\r\n", "without regard"},
 		{"no ending on the last", "one\r\ntwo", "one\ntwo", "1\n2", "1\r\n2", "without regard"},
 		{"removed with the line break before it", "one\r\ntwo\r\nthree\r\n", "\ntwo", "", "one\r\nthree\r\n", ""},
+		{"a blank line before", "a\n\n  b\n", "\n    b", "\n    c", "a\n\n  c\n", "without regard"},
+		{"blank lines after", "a\n  b\n\nz\n", "    b\n\n", "    c\n\n", "a\n  c\n\nz\n", "without regard"},
+		{"numbers that belong, loosely", "1\tapple\n2\tbanana\n", "1\tapple \n2\tbanana", "1\tpear\n2\tbanana", "1\tpear\n2\tbanana\n", "without regard"},
+		{"a blank line inside", file, "  return 2\n}", "  return 3\n\n  more()\n}", strings.Replace(file, "return 2", "return 3\n\n\t\tmore()", 1), "without regard"},
 		{"from the line break on", "one\r\ntwo\r\n", "\ntwo", "\n2\n3", "one\r\n2\r\n3\r\n", ""},
 	} {
 		replaced, err := Replace(test.text, test.old, test.new)

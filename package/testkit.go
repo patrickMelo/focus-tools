@@ -25,6 +25,27 @@ type Sample struct {
 	// Varies is for a command whose answer is not the same each time, as
 	// one that tells the time.
 	Varies bool
+
+	// After runs first, in the same conversation, such as reading a file
+	// that the command only edits when it was read.
+	After []Sample
+}
+
+// newCaller starts a conversation and runs what comes before the sample.
+func (sample Sample) newCaller(t *testing.T, runner *Runner) Caller {
+	t.Helper()
+
+	caller := Caller{Limit: leastLimit, Conversation: NewConversation(false)}
+
+	for _, earlier := range sample.After {
+		output := runner.Call(context.Background(), earlier.Command, json.RawMessage(earlier.Arguments), caller)
+
+		if output.Outcome != Succeeded && output.Outcome != Partial {
+			t.Fatalf("%s, which comes first, does not work: %s", earlier.Command, output.Text)
+		}
+	}
+
+	return caller
 }
 
 // Check tests every command with its samples: that the slips small models
@@ -130,7 +151,7 @@ func camelCase(name string) string {
 
 func checkResult(t *testing.T, runner *Runner, call Call, sample Sample) {
 	ctx := context.Background()
-	caller := Caller{Limit: leastLimit, Conversation: NewConversation(false)}
+	caller := sample.newCaller(t, runner)
 	first := runner.Run(ctx, call, caller)
 	checkText(t, first)
 
@@ -149,7 +170,7 @@ func checkResult(t *testing.T, runner *Runner, call Call, sample Sample) {
 		return
 	}
 
-	again := runner.Run(ctx, call, Caller{Limit: leastLimit, Conversation: NewConversation(false)})
+	again := runner.Run(ctx, call, sample.newCaller(t, runner))
 
 	if again.Text != first.Text {
 		t.Errorf("the same call got another answer:\n%s\nafter:\n%s", again.Text, first.Text)

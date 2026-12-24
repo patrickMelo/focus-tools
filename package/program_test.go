@@ -3,6 +3,7 @@
 package tools
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -151,6 +152,30 @@ func TestProgramLeavesNothing(t *testing.T) {
 	if ended.Signal != "killed" || !isGone(ended.Output) || process.Stop() != ended {
 		t.Errorf("%+v", ended)
 	}
+}
+
+func TestKillDoesNotWait(t *testing.T) {
+	// It does not end when asked to, and neither does what it starts.
+	started, output := io.Pipe()
+	process, err := Program{Name: "sh", Arguments: []string{"-c", `trap "" TERM; sleep 20 & echo started; wait; sleep 20`}, Output: output, StopTime: time.Minute}.Start()
+	expectError(t, err)
+	bufio.NewReader(started).ReadString('\n')
+
+	before := time.Now()
+	process.Kill()
+	process.Kill()
+
+	select {
+	case <-process.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("it still runs")
+	}
+
+	if ended := process.Ended(); ended.Signal != "killed" || time.Since(before) > 5*time.Second {
+		t.Errorf("%+v after %s", ended, time.Since(before))
+	}
+
+	process.Kill() // nothing is left to reach
 }
 
 // Once a program is gone, another may get its number.

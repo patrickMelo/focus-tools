@@ -42,8 +42,8 @@ Commands:
 - `arguments.go`: checks and repairs what the model sent. `StandIn` and `WithoutLineNumbers` find mistakes in long texts.
 - `result.go`: `Result`, `Outcome`, `Block`, `Fact`, tables, `Problem`, and `Reader`, which writes a problem as text.
 - `render.go`: writes a result as text and picks the page to show. `Paging`, `Cut`.
-- `runner.go`: `Runner`, `Caller`, `Output`, time limits, `Progress`, `Confirm`, `read_rest`, and the switch for each help.
-- `conversation.go`: `Conversation` remembers repeated calls, saved results, and what the model saw.
+- `runner.go`: `Runner` with `Prepare`, `Check` and `Run`, `Caller`, `Output`, `Display`, time limits, `Progress`, `Confirm`, `read_rest`, and the switch for each help.
+- `conversation.go`: `Conversation` remembers repeated calls, saved results, and what the model saw. `Changed` is for changes outside the runner.
 
 Ways to use them:
 
@@ -54,7 +54,7 @@ Ways to use them:
 Helpers for writing commands:
 
 - `folders.go`: `Folders` limits a command to some folders: `Find`, `FindEntry`, `Read`, `Write`, `Walk`, `Problem`.
-- `program.go`: `Program` runs another program: `Run`, `Start`. Linux only.
+- `program.go`: `Program` runs another program: `Run`, `Start`, then `Stop` or `Kill`. Linux only.
 - `keep.go`: `Cache`, and `OnDemand` for slow resources.
 - `replace.go`: `Replace` finds quoted text that is almost right.
 
@@ -103,7 +103,7 @@ place, err = folders.Write(arguments.Path, []byte(replaced.Text))
 ```
 
 - Never open the path the model gave. Use `folders.Read` and `folders.Write`, or `place.Root` with `place.Name`.
-- `Find` is for reading and writing. `FindEntry` is for moving and deleting.
+- `Find` is for reading and writing. `FindEntry` is for moving and deleting. Set `folders.NoLinks` to refuse every path through a link.
 - Give an error from `place.Root` to `folders.Problem`, which says what to do next.
 - Put what `Walk` returns in the result's `NotCovered`.
 - Show `Replacement.Block()` and `Note` in the result.
@@ -120,7 +120,7 @@ func main() {
 
 `files read main.go` runs the command. `files mcp` starts the MCP server.
 
-Test it with one call that works for each command. A command that changes something is really run:
+Test it with one call that works for each command. A command that changes something is really run. When a call needs others before it, such as reading a file before editing it, put those in the sample's `After`:
 
 ```go
 func TestCommands(t *testing.T) {

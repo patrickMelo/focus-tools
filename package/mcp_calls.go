@@ -187,13 +187,9 @@ func resultOf(output Output) object {
 		display.Blocks[index].Data = nil
 	}
 
-	if encoded, err := json.Marshal(display); err != nil || len(encoded) > maxDisplayBytes {
-		display.Blocks, display.Text = nil, Cut(display.Text, maxDisplayBytes/4)
-	}
-
 	isError := output.Outcome == Failed || output.Outcome == NotRun || output.Outcome == Unsure
 
-	return object{"content": content, "isError": isError, "_meta": object{MetaPrefix + "result": display}}
+	return object{"content": content, "isError": isError, "_meta": object{MetaPrefix + "result": display.Cut(maxDisplayBytes)}}
 }
 
 func (client *connection) tellProgress(running *job, done, total float64, text string) {

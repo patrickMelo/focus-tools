@@ -41,7 +41,9 @@ type Program struct {
 
 	// Output gets the program's standard output, such as for one that
 	// writes JSON. Without it, that is kept together with the errors. The
-	// program has not ended before all of it is written, unless it is stopped.
+	// program has not ended before all of it is written, unless it is stopped,
+	// so whoever reads the other end of a pipe reads all of it. It is not
+	// closed: do that after Done.
 	Output io.Writer
 
 	// Watch also gets what is kept, as it comes. It must not block.
@@ -292,12 +294,6 @@ func (process *Process) Recent() string {
 
 // Stop asks the program to stop, and kills it when it does not.
 func (process *Process) Stop() Ended {
-	select {
-	case <-process.done:
-		return process.Ended()
-	default:
-	}
-
 	process.stopOnce.Do(func() { close(process.stopping) })
 	process.signal(syscall.SIGTERM)
 
@@ -308,6 +304,13 @@ func (process *Process) Stop() Ended {
 	}
 
 	return process.Ended()
+}
+
+// Kill ends the program and what it started without asking, and does not wait.
+// Done tells when they are gone.
+func (process *Process) Kill() {
+	process.stopOnce.Do(func() { close(process.stopping) })
+	process.signal(syscall.SIGKILL)
 }
 
 // signal reaches the whole group. Once that is gone, its number may belong to

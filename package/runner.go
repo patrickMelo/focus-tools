@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -93,6 +94,7 @@ type Display struct {
 	Warnings []string `json:"warnings,omitempty"`
 	Blocks   []Block  `json:"blocks,omitempty"`
 	Data     any      `json:"data,omitempty"`
+	IsCut    bool     `json:"is_cut,omitempty"` // Cut left something out
 }
 
 // Display returns all of the result, not only the part the model saw.
@@ -101,6 +103,139 @@ func (output Output) Display() Display {
 		Outcome: output.Outcome, Measure: output.Measure, Short: output.Short,
 		Text: output.Result.Text, Warnings: output.Result.Warnings, Blocks: output.Result.Blocks, Data: output.Result.Data,
 	}
+}
+
+// Cut returns a display that takes at most maxBytes as JSON, for whoever keeps
+// or sends it. It leaves out what does not fit: the end of texts and tables,
+// the middle of a program's output, and all of a diff, an image or Data.
+// maxBytes should be a few thousand at least.
+func (display Display) Cut(maxBytes int) Display {
+	// The first check spares writing out what is far too large.
+	if sizeOf(display.Text, display.Blocks, 0) <= maxBytes && jsonSize(display) <= maxBytes {
+		return display
+	}
+
+	const fieldNames = 32 // for those that are not there yet
+
+	cut := Display{Outcome: display.Outcome, IsCut: true}
+	cut.Measure = cutToJSON(display.Measure, maxBytes/4, Cut)
+	cut.Short = cutToJSON(display.Short, maxBytes/4, Cut)
+	cut.Warnings, _ = fitting(display.Warnings, maxBytes/2-jsonSize(cut)-fieldNames)
+	textRoom := maxBytes - jsonSize(cut) - fieldNames
+
+	if len(display.Blocks) > 0 {
+		textRoom = min(textRoom, maxBytes/4)
+	}
+
+	cut.Text = cutToJSON(display.Text, textRoom, Cut)
+	room := maxBytes - jsonSize(cut) - fieldNames
+
+	for _, block := range display.Blocks {
+		if block, isFitting := block.cut(room); isFitting {
+			cut.Blocks = append(cut.Blocks, block)
+			room -= jsonSize(block) + 1
+		}
+	}
+
+	if display.Data != nil && jsonSize(display.Data) <= room {
+		cut.Data = display.Data
+	}
+
+	return cut
+}
+
+// cut returns as much of a block as fits. A part of a diff would show changes
+// that were not made, and a part of an image shows nothing.
+func (block Block) cut(room int) (Block, bool) {
+	if sizeOf("", []Block{block}, 0) <= room && jsonSize(block) <= room {
+		return block, true
+	}
+
+	if block.Kind == DiffBlock || block.Kind == ImageBlock {
+		return Block{}, false
+	}
+
+	shown := block
+	shown.Text, shown.Before, shown.After, shown.Rows, shown.Facts, shown.Data = "", "", "", nil, nil, nil
+
+	const fieldNames = 32 // for "text", "rows" and "facts"
+	room -= jsonSize(shown) + fieldNames
+
+	if room <= 0 {
+		return Block{}, false
+	}
+
+	cutText := Cut
+
+	if block.Kind == OutputBlock {
+		cutText = cutMiddle
+	}
+
+	shown.Text = cutToJSON(block.Text, room, cutText)
+	room -= jsonSize(shown.Text)
+	shown.Rows, room = fitting(block.Rows, room)
+	shown.Facts, _ = fitting(block.Facts, room)
+
+	return shown, true
+}
+
+// fitting returns the first items that fit, and the room that is left. They
+// are copied, as a part of the list would keep all of it in memory.
+func fitting[Item any](items []Item, room int) ([]Item, int) {
+	for index, item := range items {
+		size := jsonSize(item) + 1
+
+		if size > room {
+			return slices.Clone(items[:index]), room
+		}
+
+		room -= size
+	}
+
+	return items, room
+}
+
+// cutMiddle keeps more of the end, where a program says how it went.
+func cutMiddle(text string, maxBytes int) string {
+	if len(text) <= maxBytes {
+		return text
+	}
+
+	room := max(maxBytes-len(cutNote(len(text)))-1, 0)
+	start := characterStart(text, room/3)
+	end := characterStart(text, min(len(text)-(room-start)+utf8.UTFMax-1, len(text)))
+
+	return text[:start] + cutNote(end-start) + "\n" + text[end:]
+}
+
+// cutToJSON shortens a text until it fits as JSON, where some characters take
+// more room.
+func cutToJSON(text string, room int, cutText func(text string, maxBytes int) string) string {
+	const tooLittle = 8 // bytes, which show nothing
+
+	for limit := min(len(text), room); limit >= tooLittle || limit == len(text); {
+		shown := cutText(text, limit)
+		size := jsonSize(shown)
+
+		if size <= room {
+			return shown
+		}
+
+		limit = min(limit-1, limit*room/size)
+	}
+
+	return ""
+}
+
+// jsonSize is more than there is room for when a value cannot be written.
+func jsonSize(value any) int {
+	encoded, err := json.Marshal(value)
+
+	if err != nil {
+		return math.MaxInt / 2
+	}
+
+	return len(encoded)
 }
 
 // readRestName is the command that shows the rest of a result that cannot be
@@ -144,6 +279,8 @@ func (runner *Runner) isWithout(help Help) bool { return slices.Contains(runner.
 // Prepare finds the command and checks the arguments, without running it.
 // An agent that asks the user first shows them the Call. The error is always
 // a *Problem. Unlike Call, it does not catch a crash in Describe or Subjects.
+// Whoever checks paths takes them from the Call, as what the model sent may
+// still be repaired, such as spaces around a path.
 func (runner *Runner) Prepare(name string, rawArguments json.RawMessage) (Call, error) {
 	call, err := runner.Offered().Prepare(name, rawArguments)
 
@@ -201,6 +338,37 @@ func (runner *Runner) prepareSafely(name string, rawArguments json.RawMessage) (
 	return call, false, err
 }
 
+// Check says whether Run would refuse a call, with the command's own checks,
+// where Seen works, and for a repeat that the conversation refuses. It is for
+// an agent, before it asks the user. The error is always a *Problem. Run checks
+// again, as things may change while the user decides.
+//
+// Do not call Run after a refusal, which would count as another attempt. A
+// command must not call Confirm in its own checks, as it would ask twice.
+func (runner *Runner) Check(ctx context.Context, call Call, caller Caller) error {
+	conversation := caller.Conversation
+
+	if repeat := conversation.repeatOf(call); repeat != "" && conversation.refusesRepeats {
+		return &Problem{What: repeat, Next: afterRepeat}
+	}
+
+	if _, isSaved := conversation.savedPart(call); isSaved {
+		return nil
+	}
+
+	// Running nothing after the checks changes nothing.
+	checked := call
+	checked.Command.Effect = Reads
+	checked.run = func(context.Context) (Result, error) { return Result{}, nil }
+
+	if _, err := runner.execute(ctx, &running{caller: caller, call: checked}); err != nil {
+		conversation.record(call, NotRun)
+		return problemOf(err)
+	}
+
+	return nil
+}
+
 // Run runs a call, with the command's own checks before it.
 func (runner *Runner) Run(ctx context.Context, call Call, caller Caller) Output {
 	conversation := caller.Conversation
@@ -211,14 +379,7 @@ func (runner *Runner) Run(ctx context.Context, call Call, caller Caller) Output 
 	}
 
 	state := &running{caller: caller, call: call}
-	var result Result
-	isSaved := false
-
-	// Reading on uses what the first part came from, so that they fit
-	// together. A call for the start gets a new result.
-	if call.paging.Offset > 1 {
-		result, isSaved = conversation.savedResult("", call.content)
-	}
+	result, isSaved := conversation.savedPart(call)
 
 	if !isSaved {
 		var err error
@@ -246,13 +407,19 @@ func (runner *Runner) refusal(err error, caller Caller) Output {
 	return Output{Text: Cut(result.Text, limitOf(caller)), Outcome: NotRun, Measure: result.Measure, Result: result, Short: result.Short}
 }
 
-// withProblem puts an error at the start of what the command returned.
-func (runner *Runner) withProblem(result Result, err error, caller Caller) Result {
+func problemOf(err error) *Problem {
 	var problem *Problem
 
-	if !errors.As(err, &problem) {
-		problem = &Problem{What: err.Error(), Next: "Try other arguments, or do without it"}
+	if errors.As(err, &problem) {
+		return problem
 	}
+
+	return &Problem{What: err.Error(), Next: "Try other arguments, or do without it"}
+}
+
+// withProblem puts an error at the start of what the command returned.
+func (runner *Runner) withProblem(result Result, err error, caller Caller) Result {
+	problem := problemOf(err)
 
 	if runner.isWithout(Advice) {
 		problem = &Problem{What: problem.What}
@@ -326,7 +493,8 @@ func (runner *Runner) execute(ctx context.Context, state *running) (Result, erro
 			}
 		}()
 
-		if err := call.Check(ctx); err != nil {
+		// Not every check watches the context.
+		if err := cmp.Or(call.Check(ctx), ctx.Err()); err != nil {
 			answers <- answer{result: Result{Outcome: NotRun}, err: err}
 			return
 		}

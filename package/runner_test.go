@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -541,6 +542,11 @@ func TestRepeats(t *testing.T) {
 	caller.Conversation.NewTurn()
 	expect("in a new turn", "look", false, false, true)
 
+	// An agent has tools that do not go through the runner.
+	caller.Conversation.Changed()
+	expect("after a change outside", "look", false, false, true)
+	expect("after a change outside", "fail", false, false, true)
+
 	call, _ := runner.Prepare("look", nil)
 	caller.Conversation.Forget(call.Key())
 	expect("once forgotten", "look", false)
@@ -572,6 +578,252 @@ func TestShort(t *testing.T) {
 		if short := call(runner, Caller{}, name, "").Short; short != expected {
 			t.Errorf("%q, expected %q", short, expected)
 		}
+	}
+}
+
+// What can be had again is looked up again. What a change said cannot.
+func TestDataIsNotSaved(t *testing.T) {
+	listed := Result{Data: "for programs", Blocks: []Block{{Kind: TextBlock, Text: numbered(1000)}}}
+	runner, caller := newRunner(lists(&listed, nil)), Caller{Conversation: NewConversation(false)}
+
+	if first := call(runner, caller, "list", `{}`); first.Result.Data != "for programs" {
+		t.Errorf("the first page has %v", first.Result.Data)
+	}
+
+	if next := call(runner, caller, "list", `{"offset":500}`); next.Result.Data != nil {
+		t.Errorf("a later page has %v", next.Result.Data)
+	}
+}
+
+func TestSavedResultsAfterAChangeOutside(t *testing.T) {
+	listed := Result{Blocks: []Block{{Kind: TextBlock, Text: numbered(1000)}}}
+	runner := newRunner(gives("build", Changes, &listed, nil), lists(&listed, nil))
+	caller := Caller{Conversation: NewConversation(true)}
+
+	expectText(t, call(runner, caller, "build", ""), `id "r1"`)
+	call(runner, caller, "list", `{}`)
+	listed.Blocks = []Block{{Kind: TextBlock, Text: strings.ReplaceAll(numbered(1000), "line", "row")}}
+	expectText(t, call(runner, caller, "list", `{"offset":500}`), "line number 500\n")
+
+	caller.Conversation.Changed()
+	expectText(t, call(runner, caller, "list", `{"offset":500}`), "row number 500\n")
+	expectText(t, call(runner, caller, readRestName, `{"id":"r1","offset":500}`), "line number 500\n")
+
+	(*Conversation)(nil).Changed()
+}
+
+// An agent asks the user only about what can run.
+func TestCheckBeforeAsking(t *testing.T) {
+	runs := 0
+	read := New(Definition[noArguments]{Name: "read", Description: "Test", Effect: Reads, Run: func(ctx context.Context, _ noArguments) (Result, error) {
+		Saw(ctx, "a.go", "v1")
+		return Result{Text: "read"}, nil
+	}})
+	edit := New(Definition[noArguments]{
+		Name: "edit", Description: "Test", Effect: Changes,
+		Check: func(ctx context.Context, _ noArguments) error {
+			if _, isSeen, _ := Seen(ctx, "a.go"); !isSeen {
+				return errors.New("a.go was not read")
+			}
+
+			return nil
+		},
+		Run: func(context.Context, noArguments) (Result, error) {
+			runs++
+			return Result{Text: "edited"}, nil
+		},
+	})
+	broken := New(Definition[noArguments]{
+		Name: "broken", Description: "Test", Effect: Changes, Run: done[noArguments],
+		Check: func(context.Context, noArguments) error { panic("a mistake") },
+	})
+	slow := New(Definition[noArguments]{
+		Name: "slow", Description: "Test", Effect: Changes, Timeout: time.Millisecond, Run: done[noArguments],
+		Check: func(ctx context.Context, _ noArguments) error {
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	})
+	runner, caller := newRunner(read, edit, broken, slow), Caller{Conversation: NewConversation(true)}
+
+	check := func(name string, words ...string) {
+		t.Helper()
+
+		prepared, err := runner.Prepare(name, nil)
+		expectError(t, err)
+		err = runner.Check(context.Background(), prepared, caller)
+		expectError(t, err, words...)
+
+		if _, isProblem := err.(*Problem); err != nil && !isProblem {
+			t.Errorf("%T is no Problem", err)
+		}
+	}
+
+	check("edit", "a.go was not read")
+	check("edit", "a.go was not read")
+	check("edit", "already made 2 times in a row")
+	check("broken", "crashed")
+	check("slow", "stopped after 1ms")
+
+	call(runner, caller, "read", "")
+	check("edit")
+	check("edit")
+	check("edit") // what may run is not a repeat yet
+
+	if runs != 0 {
+		t.Error("checking has run it")
+	}
+
+	expectText(t, call(runner, caller, "edit", ""), "edited")
+}
+
+// Run shows more of a result it kept without checking again.
+func TestCheckOfReadingOn(t *testing.T) {
+	var refusal error
+
+	list := New(Definition[listArguments]{
+		Name: "list", Description: "Test", Effect: Reads,
+		Check: func(context.Context, listArguments) error { return refusal },
+		Run: func(context.Context, listArguments) (Result, error) {
+			return Result{Blocks: []Block{{Kind: TextBlock, Text: numbered(1000)}}}, nil
+		},
+	})
+	runner, caller := newRunner(list), Caller{Conversation: NewConversation(true)}
+	call(runner, caller, "list", "")
+	refusal = errors.New("it is gone")
+
+	readOn, err := runner.Prepare("list", json.RawMessage(`{"offset":500}`))
+	expectError(t, err)
+	expectError(t, runner.Check(context.Background(), readOn, caller))
+	expectText(t, runner.Run(context.Background(), readOn, caller), "line number 500\n")
+
+	caller.Conversation.Changed()
+	expectError(t, runner.Check(context.Background(), readOn, caller), "it is gone")
+}
+
+// A check that does not watch the context must not let a change through.
+func TestNothingRunsOnceStopped(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	hasRun := false
+	runner := newRunner(New(Definition[noArguments]{
+		Name: "build", Description: "Test", Effect: Changes,
+		Check: func(context.Context, noArguments) error {
+			cancel()
+			return nil
+		},
+		Run: func(context.Context, noArguments) (Result, error) {
+			hasRun = true
+			return Result{Text: "built"}, nil
+		},
+	}))
+
+	if output := runner.Call(ctx, "build", nil, Caller{}); hasRun || output.Outcome != NotRun {
+		t.Errorf("run: %v, %s: %s", hasRun, output.Outcome, output.Text)
+	}
+}
+
+func TestSplitLinesAreNotedOnce(t *testing.T) {
+	block := Block{Kind: TextBlock, FirstLine: 1, Text: strings.Repeat("word ", 1000)}
+	long := New(Definition[noArguments]{Name: "long", Description: "Test", Effect: Reads, Run: func(context.Context, noArguments) (Result, error) {
+		return Result{Blocks: []Block{block, block, block}}, nil
+	}})
+
+	output := newRunner(long).Call(context.Background(), "long", nil, Caller{Limit: 40_000})
+
+	if count := strings.Count(output.Text, "were split"); count != 1 {
+		t.Errorf("noted %d times", count)
+	}
+}
+
+func TestDisplayIsCut(t *testing.T) {
+	long := numbered(5000)
+	rows := slices.Repeat([][]string{{"1", "<&>\x01"}}, 5000)
+
+	for name, test := range map[string]struct {
+		display Display
+		check   func(cut Display) bool
+	}{
+		"text":    {Display{Text: long}, func(cut Display) bool { return strings.HasPrefix(cut.Text, "line number 1\n") && len(cut.Text) > 5000 }},
+		"escapes": {Display{Text: strings.Repeat("\x01", 50_000)}, func(cut Display) bool { return len(cut.Text) > 500 }},
+		"code":    {Display{Blocks: []Block{{Kind: CodeBlock, Text: long, Path: "a.go", FirstLine: 3}}}, func(cut Display) bool { return cut.Blocks[0].Path == "a.go" && len(cut.Blocks[0].Text) > 9000 }},
+		"output": {Display{Blocks: []Block{{Kind: OutputBlock, Text: long}}}, func(cut Display) bool {
+			return strings.HasPrefix(cut.Blocks[0].Text, "line number 1\n") && strings.Contains(cut.Blocks[0].Text, "line number 5000")
+		}},
+		"table":    {Display{Blocks: []Block{{Kind: TableBlock, Columns: []string{"number", "text"}, Rows: rows}}}, func(cut Display) bool { return len(cut.Blocks[0].Rows) > 200 && len(cut.Blocks[0].Columns) == 2 }},
+		"diff":     {Display{Blocks: []Block{{Kind: DiffBlock, Before: long, After: long + "x"}, {Kind: TextBlock, Text: "after it"}}}, func(cut Display) bool { return len(cut.Blocks) == 1 && cut.Blocks[0].Text == "after it" }},
+		"image":    {Display{Blocks: []Block{{Kind: ImageBlock, Data: make([]byte, 20_000)}}}, func(cut Display) bool { return len(cut.Blocks) == 0 }},
+		"data":     {Display{Text: "short", Data: long}, func(cut Display) bool { return cut.Text == "short" && cut.Data == nil }},
+		"warnings": {Display{Warnings: []string{"first", long, "last"}, Blocks: []Block{{Kind: TextBlock, Text: "words"}}}, func(cut Display) bool { return cut.Warnings[0] == "first" && cut.Blocks[0].Text == "words" }},
+	} {
+		before := encode(test.display)
+
+		for _, limit := range []int{0, 100, 300, 2000, 10_000} {
+			cut := test.display.Cut(limit)
+
+			if encoded, err := json.Marshal(cut); err != nil || len(encoded) > max(limit, 60) || !cut.IsCut {
+				t.Errorf("%s: %d bytes, where %d are allowed (%v, %v)", name, len(encoded), limit, cut.IsCut, err)
+			}
+
+			if limit == 10_000 && !test.check(cut) {
+				t.Errorf("%s: wrong: %.300s", name, encode(cut))
+			}
+		}
+
+		if !bytes.Equal(before, encode(test.display)) {
+			t.Errorf("%s: the whole one was changed", name)
+		}
+
+		if whole := test.display.Cut(10 << 20); whole.IsCut || !bytes.Equal(before, encode(whole)) {
+			t.Errorf("%s: cut without need", name)
+		}
+	}
+}
+
+func TestCutDisplayStandsAlone(t *testing.T) {
+	long := numbered(5000)
+	warned := Display{Text: long, Warnings: []string{"this is not all"}}.Cut(4000)
+
+	if len(warned.Warnings) != 1 || len(warned.Text) < 3000 {
+		t.Errorf("%d warnings and %d bytes of text", len(warned.Warnings), len(warned.Text))
+	}
+
+	if size := len(encode(Display{Measure: long, Short: long, Text: long}.Cut(4000))); size > 4000 {
+		t.Errorf("%d bytes", size)
+	}
+
+	// The note counts what is missing, not the end that follows it.
+	output := Display{Blocks: []Block{{Kind: OutputBlock, Text: long}}}.Cut(4000).Blocks[0].Text
+	start, rest, _ := strings.Cut(output, " [... ")
+	missing, end, _ := strings.Cut(rest, " more bytes]\n")
+
+	if fmt.Sprint(len(long)-len(start)-len(end)) != missing {
+		t.Errorf("%s bytes are said to be missing, not %d", missing, len(long)-len(start)-len(end))
+	}
+
+	if cut := Cut("€", 2); cut != "" {
+		t.Errorf("a part of a character: %q", cut)
+	}
+
+	for limit := range 200 {
+		for _, kind := range []BlockKind{TextBlock, OutputBlock} {
+			cut := Display{Text: "ä€😀", Blocks: []Block{{Kind: kind, Text: strings.Repeat("ä€😀", 100)}}}.Cut(limit)
+
+			for _, block := range cut.Blocks {
+				if !utf8.ValidString(cut.Text+block.Text) || len(encode(cut)) > limit {
+					t.Errorf("%d bytes: %q", limit, block.Text)
+				}
+			}
+		}
+	}
+
+	// Sharing the rows would keep all of them in memory, and let one display
+	// change the other.
+	rows := slices.Repeat([][]string{{"value"}}, 5000)
+	cut := Display{Blocks: []Block{{Kind: TableBlock, Rows: rows}}}.Cut(4000)
+	cut.Blocks[0].Rows[0] = nil
+
+	if rows[0] == nil {
+		t.Error("the rows are shared")
 	}
 }
 
