@@ -75,6 +75,7 @@ type Output struct {
 	// For people, and for programs.
 	Measure string // such as "lines 1–40 of 200", "exit 1" or "timed out"
 	Result  Result // all of it, not only the part in Text
+	Shown   []Span // the parts of Result that are in Text; empty when all of it is
 
 	// Short can stand in for Text once an agent makes room. It only invites
 	// the model to call again when that would change nothing.
@@ -87,6 +88,11 @@ type Output struct {
 
 // Display is what programs and people get of an output, as JSON.
 type Display struct {
+	// Shown says what the model saw of the text and the blocks, in their
+	// order. It is empty when that is all of it, or when a cut display cannot
+	// tell.
+	Shown []Span `json:"shown,omitempty"`
+
 	Outcome  Outcome  `json:"outcome"`
 	Measure  string   `json:"measure,omitempty"`
 	Short    string   `json:"short,omitempty"`
@@ -97,11 +103,21 @@ type Display struct {
 	IsCut    bool     `json:"is_cut,omitempty"` // Cut left something out
 }
 
+// Span is a part of a block that the model was shown, from the first to the
+// last line. Lines count from the block's FirstLine, or else from 1. The rows
+// of a table and facts count as lines, and in a diff After goes on from Before.
+// A block can have several spans, or none when nothing of it was shown.
+type Span struct {
+	Block int `json:"block"` // its place in Blocks, from 0, or -1 for the command's own words
+	First int `json:"first"` // 0, as Last, when the model was told that nothing is there or matches
+	Last  int `json:"last"`
+}
+
 // Display returns all of the result, not only the part the model saw.
 func (output Output) Display() Display {
 	return Display{
 		Outcome: output.Outcome, Measure: output.Measure, Short: output.Short,
-		Text: output.Result.Text, Warnings: output.Result.Warnings, Blocks: output.Result.Blocks, Data: output.Result.Data,
+		Text: output.Result.Text, Warnings: output.Result.Warnings, Blocks: output.Result.Blocks, Data: output.Result.Data, Shown: output.Shown,
 	}
 }
 
@@ -129,11 +145,37 @@ func (display Display) Cut(maxBytes int) Display {
 
 	cut.Text = cutToJSON(display.Text, textRoom, Cut)
 	room := maxBytes - jsonSize(cut) - fieldNames
+	spansRoom := jsonSize(display.Shown)
+	keepsSpans := len(display.Shown) > 0 && spansRoom <= room/4
 
-	for _, block := range display.Blocks {
-		if block, isFitting := block.cut(room); isFitting {
-			cut.Blocks = append(cut.Blocks, block)
-			room -= jsonSize(block) + 1
+	if keepsSpans {
+		room -= spansRoom + fieldNames
+	}
+
+	places := map[int]int{-1: -1} // of the blocks, by where they were
+
+	for index, whole := range display.Blocks {
+		block, isFitting := whole.cut(room)
+
+		if !isFitting {
+			continue
+		}
+
+		// Without its middle, the lines have other numbers.
+		if block.Kind == OutputBlock && len(block.Text) != len(whole.Text) {
+			keepsSpans = false
+		}
+
+		places[index] = len(cut.Blocks)
+		cut.Blocks = append(cut.Blocks, block)
+		room -= jsonSize(block) + 1
+	}
+
+	if keepsSpans {
+		for _, span := range display.Shown {
+			if place, isKept := places[span.Block]; isKept {
+				cut.Shown = append(cut.Shown, Span{Block: place, First: span.First, Last: span.Last})
+			}
 		}
 	}
 
@@ -668,6 +710,7 @@ func (runner *Runner) write(call Call, result Result, caller Caller, repeat stri
 		return runner.refusal(err, caller)
 	}
 
+	output.Shown = written.spansOf(shown)
 	text := strings.TrimSuffix(before+finding+shown.text+after, "\n")
 	output.Text = strings.ToValidUTF8(Cut(text, limit), "?")
 

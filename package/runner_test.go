@@ -722,6 +722,89 @@ func TestNothingRunsOnceStopped(t *testing.T) {
 	}
 }
 
+func TestShown(t *testing.T) {
+	text := func(kind BlockKind, firstLine, count int) Block {
+		return Block{Kind: kind, FirstLine: firstLine, Text: numbered(count)}
+	}
+	table := Block{Kind: TableBlock, Columns: []string{"name"}, Rows: [][]string{{"a cat"}, {"dog"}, {"cat"}, {"cats"}, {"bird"}}}
+	long := Block{Kind: TextBlock, Text: strings.Repeat("word ", 1000) + "\nend"}
+	diff := Block{Kind: DiffBlock, Before: numbered(3), After: numbered(2000)}
+
+	for name, test := range map[string]struct {
+		result    Result
+		arguments string
+		without   []Help
+		expected  string // each span as block:first-last, where N is any number
+	}{
+		"all of it":       {Result{Text: "Two:", Blocks: []Block{text(TextBlock, 0, 3), table}}, `{}`, nil, ``},
+		"no blocks":       {Result{Text: "Done."}, `{}`, nil, ``},
+		"the start":       {Result{Blocks: []Block{text(CodeBlock, 1, 1000)}}, `{}`, nil, `0:1-N`},
+		"later lines":     {Result{Blocks: []Block{text(CodeBlock, 51, 1000)}}, `{"offset":101}`, nil, `0:151-N`},
+		"to the end":      {Result{Blocks: []Block{text(TextBlock, 0, 1000)}}, `{"offset":990}`, nil, `0:990-1000`},
+		"from a match":    {Result{Blocks: []Block{text(TextBlock, 0, 1000)}}, `{"find":"line number 990"}`, nil, `0:988-1000`},
+		"start and end":   {Result{Blocks: []Block{text(OutputBlock, 0, 1000)}}, `{}`, nil, `0:1-N 0:N-1000`},
+		"the own words":   {Result{Text: "Two:", Blocks: []Block{text(TextBlock, 0, 1000), table}}, `{}`, nil, `-1:1-1 0:1-N`},
+		"several blocks":  {Result{Blocks: []Block{text(TextBlock, 0, 1000), text(TextBlock, 7, 2), {Kind: ImageBlock}}}, `{"offset":999}`, nil, `0:999-1000 1:7-8 2:1-1`},
+		"matching rows":   {Result{Blocks: []Block{table}}, `{"find":"cat"}`, nil, `0:1-1 0:3-4`},
+		"every row":       {Result{Blocks: []Block{table}}, `{"find":"a"}`, nil, `0:1-1 0:3-4`},
+		"no matching row": {Result{Blocks: []Block{table}}, `{"find":"fish"}`, nil, `0:0-0`},
+		"a split line":    {Result{Blocks: []Block{long}}, `{"offset":3}`, nil, `0:1-2`},
+		"a diff":          {Result{Blocks: []Block{diff}}, `{"offset":3}`, nil, `0:3-N`},
+		"without pages":   {Result{Blocks: []Block{text(TextBlock, 0, 1000)}}, `{}`, []Help{Pages}, `0:1-N`},
+	} {
+		runner := newRunner(lists(&test.result, nil))
+		runner.Without = test.without
+		output := call(runner, Caller{Conversation: NewConversation(false)}, "list", test.arguments)
+
+		var spans []string
+
+		for _, span := range output.Shown {
+			spans = append(spans, fmt.Sprintf("%d:%d-%d", span.Block, span.First, span.Last))
+		}
+
+		shown := strings.Join(spans, " ")
+		pattern := "^" + strings.ReplaceAll(test.expected, "N", `\d+`) + "$"
+
+		if !regexp.MustCompile(pattern).MatchString(shown) {
+			t.Errorf("%s: %q, expected %q", name, shown, test.expected)
+		}
+
+		// What the last line of the first span says is in the text, and the
+		// line after it is not.
+		if strings.HasSuffix(test.expected, "N") && name != "the own words" && name != "a diff" {
+			last := output.Shown[0].Last - max(test.result.Blocks[0].FirstLine, 1) + 1
+
+			if !strings.Contains(output.Text, fmt.Sprintf("line number %d\n", last)) || strings.Contains(output.Text, fmt.Sprintf("line number %d\n", last+1)) {
+				t.Errorf("%s: %d is not the last line of:\n%s", name, last, output.Text)
+			}
+		}
+	}
+}
+
+func TestCutDisplayKeepsWhatWasShown(t *testing.T) {
+	long := Block{Kind: TextBlock, Text: numbered(5000)}
+	diff := Block{Kind: DiffBlock, Before: numbered(5000)}
+	small := Block{Kind: TextBlock, Text: "words"}
+	output := Block{Kind: OutputBlock, Text: numbered(5000)}
+	spans := []Span{{-1, 1, 1}, {0, 2, 3}, {1, 1, 1}, {2, 4, 5}}
+
+	for name, test := range map[string]struct {
+		display  Display
+		expected []Span
+	}{
+		"whole":           {Display{Blocks: []Block{small, small, small}, Shown: spans}, spans},
+		"a block is gone": {Display{Blocks: []Block{diff, small, long}, Shown: spans}, []Span{{-1, 1, 1}, {0, 1, 1}, {1, 4, 5}}},
+		"other numbers":   {Display{Blocks: []Block{small, small, output}, Shown: spans}, nil},
+		"too many":        {Display{Blocks: []Block{long}, Shown: slices.Repeat(spans, 1000)}, nil},
+	} {
+		cut := test.display.Cut(4000)
+
+		if size := len(encode(cut)); !slices.Equal(cut.Shown, test.expected) || size > 4000 {
+			t.Errorf("%s: %v in %d bytes, expected %v", name, cut.Shown, size, test.expected)
+		}
+	}
+}
+
 func TestSplitLinesAreNotedOnce(t *testing.T) {
 	block := Block{Kind: TextBlock, FirstLine: 1, Text: strings.Repeat("word ", 1000)}
 	long := New(Definition[noArguments]{Name: "long", Description: "Test", Effect: Reads, Run: func(context.Context, noArguments) (Result, error) {
@@ -924,11 +1007,18 @@ func FuzzPages(f *testing.F) {
 		runner := newRunner(lists(&result, nil))
 		caller := Caller{Limit: limit, Conversation: NewConversation(false)}
 		var all strings.Builder
+		isShown := map[int]bool{}
 		next := regexp.MustCompile(`(?:lines|rows) \d+-(\d+) of (\d+)\. To read on, call this again with offset (\d+)`)
 
 		for offset, pages := "1", 0; ; pages++ {
 			output := call(runner, caller, "list", `{"offset":`+offset+`}`)
 			all.WriteString(output.Text)
+
+			for _, span := range output.Shown {
+				for line := span.First; line <= span.Last; line++ {
+					isShown[line] = true
+				}
+			}
 
 			if len(output.Text) > limitOf(caller) {
 				t.Fatalf("%d bytes, the limit is %d", len(output.Text), limitOf(caller))
@@ -955,6 +1045,17 @@ func FuzzPages(f *testing.F) {
 			if !strings.Contains(all.String(), fmt.Sprintf("<%d>", number)) {
 				t.Fatalf("part %d was never shown", number)
 			}
+		}
+
+		lines := times
+
+		if !isTable {
+			lines = len(splitLines(body.String()))
+		}
+
+		// Without any, the only page had all of it.
+		if len(isShown) != 0 && (len(isShown) != lines || !isShown[1] || !isShown[lines]) {
+			t.Fatalf("%d of %d lines are said to be shown", len(isShown), lines)
 		}
 	})
 }

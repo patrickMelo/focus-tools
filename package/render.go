@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
 	"slices"
@@ -32,18 +33,21 @@ const (
 type unit struct {
 	text  string
 	block int
+	line  int // of the block, as a Span counts; 0 when it only says that there is nothing
 }
 
 // document is a result written out for the model, before it is cut to size.
 type document struct {
-	units     []unit
-	headers   []string // of each block, repeated on every page that shows a part of it
-	notes     []string // about the whole of it
-	noun      string   // what the units are
-	count     int      // how many there are, leaving out a line that says there are none
-	keepsEnds bool     // the start and the end matter most
-	hasTable  bool
-	groups    string // what a long table holds, for its first page
+	units      []unit
+	firstBlock int      // what a Span calls the first: -1 is the text of the result
+	headers    []string // of each block, repeated on every page that shows a part of it
+	notes      []string // about the whole of it
+	noun       string   // what the units are
+	count      int      // how many there are, leaving out a line that says there are none
+	keepsEnds  bool     // the start and the end matter most
+	hasTable   bool
+	isFiltered bool   // find left rows out
+	groups     string // what a long table holds, for its first page
 }
 
 // newDocument writes the result out. Rows of tables are picked by find here,
@@ -53,6 +57,7 @@ func newDocument(result Result, find string, marksSources, isTerminal bool) docu
 	blocks := result.Blocks
 
 	if result.Text != "" {
+		written.firstBlock = -1
 		blocks = append([]Block{{Kind: TextBlock, Text: result.Text}}, blocks...)
 	}
 
@@ -81,15 +86,15 @@ func newDocument(result Result, find string, marksSources, isTerminal bool) docu
 			header += tableHeader
 
 		case FactsBlock:
-			for _, fact := range block.Facts {
-				lines = append(lines, unit{text: factLine(fact)})
+			for index, fact := range block.Facts {
+				lines = append(lines, unit{text: factLine(fact), line: index + 1})
 			}
 
 		case DiffBlock:
-			lines = append(prefixed("- ", block.Before), prefixed("+ ", block.After)...)
+			lines = append(prefixed("- ", block.Before, 1), prefixed("+ ", block.After, 1+len(splitLines(block.Before)))...)
 
 		case ImageBlock:
-			lines = []unit{{text: strings.TrimSpace(fmt.Sprintf("[an image, %s] %s", oneLine(block.Type), Cut(oneLine(block.Text), maxCell)))}}
+			lines = []unit{{text: strings.TrimSpace(fmt.Sprintf("[an image, %s] %s", oneLine(block.Type), Cut(oneLine(block.Text), maxCell))), line: 1}}
 
 		default:
 			lines = written.writeText(block)
@@ -142,12 +147,12 @@ func nothing(block Block, find string) string {
 	return text
 }
 
-func prefixed(prefix, text string) []unit {
+func prefixed(prefix, text string, firstLine int) []unit {
 	var lines []unit
 
-	for _, line := range splitLines(text) {
+	for index, line := range splitLines(text) {
 		for _, piece := range wrap(line) {
-			lines = append(lines, unit{text: prefix + piece})
+			lines = append(lines, unit{text: prefix + piece, line: firstLine + index})
 		}
 	}
 
@@ -209,7 +214,7 @@ func (written *document) writeText(block Block) []unit {
 				part = fmt.Sprintf("%d\t%s", block.FirstLine+index, part)
 			}
 
-			lines = append(lines, unit{text: part})
+			lines = append(lines, unit{text: part, line: max(block.FirstLine, 1) + index})
 		}
 	}
 
@@ -282,6 +287,7 @@ func (written document) findLines(find string) []int {
 // page is a part of a document.
 type page struct {
 	text        string
+	units       []unit
 	first, last int // from 1
 	isWhole     bool
 }
@@ -337,7 +343,7 @@ func (written document) pageFrom(first, room int, note func(first, last int) str
 
 	text := cutLines(written.textOf(written.units[first-1:last]), max(room-len(ending), 1))
 
-	return page{text: text + ending, first: first, last: last, isWhole: first == 1 && last == len(written.units)}
+	return page{text: text + ending, units: written.units[first-1 : last], first: first, last: last, isWhole: first == 1 && last == len(written.units)}
 }
 
 // ends returns the start and the end that fit, more of the end, where a
@@ -355,7 +361,7 @@ func (written document) ends(room int, note func(first, last int) string) page {
 	}
 
 	if headers+size <= room {
-		return page{text: written.textOf(written.units), first: 1, last: total, isWhole: true}
+		return page{text: written.textOf(written.units), units: written.units, first: 1, last: total, isWhole: true}
 	}
 
 	// A block that is split has its header before both parts.
@@ -372,7 +378,38 @@ func (written document) ends(room int, note func(first, last int) string) page {
 		size += len(written.units[tail].text) + 1
 	}
 
-	return page{text: written.textOf(written.units[:head]) + note(head+1, tail) + written.textOf(written.units[tail:]), first: 1, last: total}
+	return page{
+		text:  written.textOf(written.units[:head]) + note(head+1, tail) + written.textOf(written.units[tail:]),
+		units: slices.Concat(written.units[:head], written.units[tail:]),
+		first: 1, last: total,
+	}
+}
+
+// spansOf says which parts of the blocks a page shows, or nothing when that is
+// all of them.
+func (written document) spansOf(shown page) []Span {
+	if len(shown.units) == len(written.units) && !written.isFiltered {
+		return nil
+	}
+
+	// Rows that match best come first on the page.
+	units := slices.SortedStableFunc(slices.Values(shown.units), func(one, other unit) int {
+		return cmp.Or(one.block-other.block, one.line-other.line)
+	})
+
+	var spans []Span
+
+	for _, next := range units {
+		block := next.block + written.firstBlock
+
+		if last := len(spans) - 1; last >= 0 && spans[last].Block == block && next.line <= spans[last].Last+1 {
+			spans[last].Last = next.line
+		} else {
+			spans = append(spans, Span{Block: block, First: next.line, Last: next.line})
+		}
+	}
+
+	return spans
 }
 
 func cutLines(text string, maxBytes int) string {
@@ -427,7 +464,16 @@ func (runner *Runner) choosePage(call Call, written document, find string, room 
 	}
 
 	if runner.isWithout(Pages) {
-		return page{text: cutLines(written.textOf(written.units), room), first: 1, last: total, isWhole: true}, "", nil
+		whole := written.textOf(written.units)
+		uncut := written.pageFrom(1, room, func(_, last int) string {
+			if last == total {
+				return ""
+			}
+
+			return cutNote(len(whole)) + "\n"
+		})
+
+		return page{text: cutLines(whole, room), units: uncut.units, first: 1, last: total, isWhole: true}, "", nil
 	}
 
 	first := max(call.paging.Offset, 1)

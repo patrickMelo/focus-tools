@@ -42,7 +42,7 @@ Commands:
 - `arguments.go`: checks and repairs what the model sent. `StandIn` and `WithoutLineNumbers` find mistakes in long texts.
 - `result.go`: `Result`, `Outcome`, `Block`, `Fact`, tables, `Problem`, and `Reader`, which writes a problem as text.
 - `render.go`: writes a result as text and picks the page to show. `Paging`, `Cut`.
-- `runner.go`: `Runner` with `Prepare`, `Check` and `Run`, `Caller`, `Output`, `Display`, time limits, `Progress`, `Confirm`, `read_rest`, and the switch for each help.
+- `runner.go`: `Runner` with `Prepare`, `Check` and `Run`, `Caller`, `Output`, `Display`, `Span` (what the model was shown), time limits, `Progress`, `Confirm`, `read_rest`, and the switch for each help.
 - `conversation.go`: `Conversation` remembers repeated calls, saved results, and what the model saw. `Changed` is for changes outside the runner.
 
 Ways to use them:

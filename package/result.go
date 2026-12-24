@@ -175,7 +175,8 @@ func cell(text string) string {
 // writeTable leaves out columns that are empty, and says once what every row
 // has in common, as a repeated word costs as much as a new one.
 func (written *document) writeTable(table Block, find string) (header string, lines []unit) {
-	rows := matchingRows(table.Rows, find)
+	rows, places := matchingRows(table.Rows, find)
+	written.isFiltered = written.isFiltered || len(rows) < len(table.Rows)
 	var shown []int
 	var names, common []string
 	commonSize := 0
@@ -209,14 +210,18 @@ func (written *document) writeTable(table Block, find string) (header string, li
 
 	cells := make([]string, 0, len(shown))
 
-	for _, row := range rows {
+	for index, row := range rows {
 		cells = cells[:0]
 
 		for _, column := range shown {
 			cells = append(cells, cutAround(at(row, column), find))
 		}
 
-		lines = append(lines, unit{text: strings.Join(cells, " | ")})
+		if places != nil {
+			index = places[index]
+		}
+
+		lines = append(lines, unit{text: strings.Join(cells, " | "), line: index + 1})
 	}
 
 	if find == "" {
@@ -247,16 +252,17 @@ func commonValue(rows [][]string, column int) (value string, isSame bool) {
 }
 
 // matchingRows returns the rows with a cell that holds the text, those where
-// it is the whole cell first, then those where a cell starts with it.
-func matchingRows(rows [][]string, find string) [][]string {
+// it is the whole cell first, then those where a cell starts with it. places
+// says where they were, and is nil when they are all there.
+func matchingRows(rows [][]string, find string) (matching [][]string, places []int) {
 	if find == "" {
-		return rows
+		return rows, nil
 	}
 
 	find = strings.ToLower(find)
-	ranked := [3][][]string{}
+	ranked := [3][]int{}
 
-	for _, row := range rows {
+	for index, row := range rows {
 		best := len(ranked)
 
 		for _, value := range row {
@@ -275,11 +281,17 @@ func matchingRows(rows [][]string, find string) [][]string {
 		}
 
 		if best < len(ranked) {
-			ranked[best] = append(ranked[best], row)
+			ranked[best] = append(ranked[best], index)
 		}
 	}
 
-	return slices.Concat(ranked[0], ranked[1], ranked[2])
+	places = slices.Concat(ranked[0], ranked[1], ranked[2])
+
+	for _, place := range places {
+		matching = append(matching, rows[place])
+	}
+
+	return matching, places
 }
 
 // cutAround shortens a long value, keeping the part that was looked for.
