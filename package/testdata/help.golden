@@ -1,0 +1,42 @@
+$ web 
+Reads the web.
+
+Usage: web <command> [arguments]
+
+  fetch    Read a page
+  remove   Remove a page
+  wipe     Wipe a page
+  mcp      Serve these commands to a model, over MCP
+
+More about one: web help <command>
+
+$ web help fetch
+Read a page
+
+Usage: web fetch <address> [<selectors>...] [flags]
+
+  -address     string                    For example: https://go.dev (required)
+  -max-links   integer                   How many links to list (default: 10)
+  -format      text|markdown             How to write the page
+  -all         boolean                   Also what is hidden
+  -selectors   string, may be repeated   Parts of the page
+  -offset      integer                   First line or row to show
+  -find        string                    Text to look for: shows the matching rows, or the lines from the first match on
+  -json                                  Write the result as JSON
+
+$ web remove -h
+Remove a page
+
+Usage: web remove <name> [flags]
+
+  -name   string   (required)
+  -json            Write the result as JSON
+  -yes             Answer yes if it asks first
+
+$ web help mcp
+Serve these commands to a model, over MCP
+
+Usage: web mcp [flags]
+
+  -limit   integer   The most bytes of text in one result (default: 7168)
+

@@ -1,0 +1,203 @@
+[
+  {
+    "name": "list",
+    "title": "List files",
+    "description": "List files",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "folder": {
+          "type": "string",
+          "description": "Where to look",
+          "default": "."
+        },
+        "count": {
+          "type": "integer",
+          "description": "How many",
+          "default": 600
+        },
+        "offset": {
+          "type": "integer",
+          "description": "First line or row to show",
+          "minimum": 1
+        },
+        "find": {
+          "type": "string",
+          "description": "Text to look for: shows the matching rows, or the lines from the first match on"
+        }
+      }
+    },
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "List files"
+    },
+    "_meta": {
+      "io.github.patrickmelo.focus-tools/subjects": {
+        "arguments": [
+          {
+            "kind": "path",
+            "name": "folder"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "create",
+    "title": "",
+    "description": "Create a file",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "For example: main.go"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "_meta": {
+      "io.github.patrickmelo.focus-tools/subjects": {
+        "arguments": [
+          {
+            "kind": "path",
+            "name": "name"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "remove",
+    "title": "",
+    "description": "Remove a file",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "For example: main.go"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "annotations": {
+      "destructiveHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "_meta": {
+      "io.github.patrickmelo.focus-tools/subjects": {
+        "arguments": [
+          {
+            "kind": "path",
+            "name": "name"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "shell",
+    "title": "",
+    "description": "Run a command",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string",
+          "description": "For example: go test"
+        }
+      },
+      "required": [
+        "command"
+      ]
+    },
+    "annotations": {
+      "destructiveHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": false
+    },
+    "_meta": {
+      "io.github.patrickmelo.focus-tools/subjects": {
+        "unknown": true
+      }
+    }
+  },
+  {
+    "name": "wait",
+    "title": "",
+    "description": "Wait to be stopped",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "annotations": {
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
+    "_meta": {
+      "io.github.patrickmelo.focus-tools/subjects": {}
+    }
+  },
+  {
+    "name": "draw",
+    "title": "",
+    "description": "Draw a picture",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "_meta": {
+      "io.github.patrickmelo.focus-tools/subjects": {}
+    }
+  },
+  {
+    "name": "read_rest",
+    "title": "",
+    "description": "Read more of a result that was too long. Use it only with an id from an earlier result.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The id the earlier result gave",
+          "minLength": 1
+        },
+        "offset": {
+          "type": "integer",
+          "description": "First line or row to show",
+          "minimum": 1
+        },
+        "find": {
+          "type": "string",
+          "description": "Text to look for: shows the matching rows, or the lines from the first match on"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "_meta": {
+      "io.github.patrickmelo.focus-tools/subjects": {}
+    }
+  }
+]
